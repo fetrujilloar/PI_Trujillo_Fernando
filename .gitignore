@@ -1,0 +1,8 @@
+# Datos institucionales: nunca se suben
+data/*.txt
+data/*.csv
+data/*.parquet
+!data/README.md
+.ipynb_checkpoints/
+__pycache__/
+*.joblib
