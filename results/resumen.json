@@ -1,0 +1,21 @@
+{
+ "versiones": {
+  "python": "3.13.18",
+  "numpy": "2.5.3",
+  "pandas": "3.0.5",
+  "scikit-learn": "1.9.1",
+  "scipy": "1.18.1",
+  "matplotlib": "3.11.2"
+ },
+ "seed": 2026,
+ "n_entrenamiento": 72864,
+ "n_prueba": 13931,
+ "elegido": "GB",
+ "A3": {
+  "algoritmo": "k-prototipos",
+  "k": 5,
+  "V": 0.13431865908187562
+ },
+ "k_extension": 6,
+ "umbral_recall_80": 0.48028889608059183
+}

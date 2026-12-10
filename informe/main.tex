@@ -1,0 +1,295 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla,es-nodecimaldot,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+
+\begin{document}
+
+\title{Metodología basada en aprendizaje automático para caracterizar patrones y perfiles de abandono escolar a partir de registros institucionales}
+
+\author{\IEEEauthorblockN{Fernando Trujillo Arévalo}
+\IEEEauthorblockA{Maestría en Ingeniería en Inteligencia Artificial, Facultad de Ingeniería\\
+Universidad Autónoma del Estado de México, Toluca, México\\
+fetrujilloar0815@uaemex.mx}}
+
+\maketitle
+
+\begin{abstract}
+Los indicadores institucionales de abandono son anuales y agregados: muestran cuántos estudiantes se pierden, pero no quién abandona ni qué rasgos comparten quienes lo hacen. Se presenta un pipeline de aprendizaje automático para caracterizar el abandono a partir de registros de trayectorias escolares, aplicado como caso de estudio a todas las trayectorias de licenciatura que iniciaron entre 2015 y 2020 en la Universidad Autónoma del Estado de México (86,795 trayectorias; 30.9\,\% de abandono). En la parte supervisada, cuatro clasificadores se ajustan con validación cruzada agrupada por persona en 2015--2019 y se evalúan una sola vez en la generación 2020; la potenciación por gradiente alcanza un AUC de 0.880 (IC 95\,\% [0.874, 0.886]), y al retirarle el bloque académico el AUC cae entre 0.154 y 0.210 según el clasificador, mientras que al retirar el socioeconómico y demográfico no cambia. En la parte no supervisada, k-prototipos agrupa a quienes abandonan en cinco perfiles estables (Jaccard mínimo 0.979) y uno definido por regla; su distribución difiere entre áreas del conocimiento ($\chi^2 = 1{,}844.9$; $V = 0.134$), lo que sostiene la hipótesis de investigación. Los perfiles también explican los errores del clasificador: el 70.9\,\% de los abandonos que no detecta pertenece al perfil de buen rendimiento. El estudio es asociativo y no constituye un sistema de alerta temprana.
+\end{abstract}
+
+\begin{IEEEkeywords}
+abandono escolar, educación superior, clasificación, k-prototipos, validación agrupada, explicabilidad, equidad
+\end{IEEEkeywords}
+
+% ============================================================
+\section{Introducción y problema}\label{sec:intro}
+
+El abandono en la educación superior rara vez obedece a una sola causa: en él intervienen el rendimiento académico, la situación económica, la familia y la propia institución~\cite{Tinto1975,Bean1980,Behr2020}. Las revisiones recientes advierten que los estudios con aprendizaje automático han privilegiado la exactitud de los clasificadores sobre su interpretación y sobre el contexto de cada institución~\cite{Duro2026,Radulescu2026}.
+
+En México, las universidades reportan el abandono con el indicador de flujo interanual, que compara la matrícula de dos ciclos consecutivos. El indicador permite comparar programas, pero no sigue a cada estudiante y oculta las pérdidas que se acumulan a lo largo de la carrera. En la Facultad de Lenguas de la UAEMéx, por ejemplo, el indicador de 2024--2025 fue de 7.7\,\%, mientras que el 57.9\,\% de sus trayectorias de las generaciones 2015--2020 terminó en abandono~\cite{Agenda2025,ControlEscolar2026}. Los programas de tutoría, que en la UAEMéx atienden a toda la matrícula~\cite{ReglamentoEP}, carecen de evidencia para decidir a quién dar prioridad.
+
+\subsection{Pregunta, análisis y tareas de aprendizaje}
+
+El trabajo responde a la pregunta de cómo caracterizar el abandono escolar mediante aprendizaje automático y registros institucionales, con la UAEMéx como caso de estudio. Este informe cubre dos de los análisis de la tesis y adelanta un tercer objetivo:
+\begin{itemize}
+\item \textbf{A1} (supervisado): cuánto contribuyen las variables académicas, frente a las socioeconómicas y demográficas, a distinguir el abandono del egreso. Es una clasificación binaria $f: X \to y$ con salida probabilística, donde $y = 1$ es abandono.
+\item \textbf{A3} (no supervisado): qué perfiles forman quienes abandonan y si su distribución es igual en todas las áreas del conocimiento. No hay $y$: se agrupa y después se contrasta perfil\,$\times$\,área.
+\item \textbf{Objetivo de confiabilidad}: calibración, incertidumbre y equidad del clasificador, que la tesis tiene en desarrollo.
+\end{itemize}
+La unidad de observación es la trayectoria (una persona en un plan de estudios). Es un problema de aprendizaje porque la relación entre el expediente y el desenlace no se conoce de antemano, no es lineal y la contribución de cada bloque solo puede medirse comparando modelos en estudiantes que no vieron; los perfiles tampoco existen de antemano.
+
+\subsection{Hipótesis, línea base y criterio de éxito}
+
+La hipótesis de investigación es que la distribución de los perfiles de abandono identificados con aprendizaje automático difiere significativamente entre las áreas del conocimiento. Se sostiene si la prueba ji cuadrada perfil\,$\times$\,área rechaza la independencia ($\alpha = 0.05$), siempre que los perfiles sean admisibles (Sección~\ref{sec:metodo}). A1 no es una hipótesis sino un análisis con criterio fijado antes de la prueba: se cumple si $\Delta\mathrm{AUC}_{\text{acad}} - \Delta\mathrm{AUC}_{\text{soc-dem}} > 0$ en la generación 2020 y el límite inferior de su intervalo al 95\,\% es positivo.
+
+La línea base de la tesis es una regresión logística regularizada. Como línea base sin aprendizaje se añade una regla de semáforo que podría aplicar cualquier coordinación: alertar si no hay promedio, si es menor que 8.0 o si se reprueban 0.5 o más evaluaciones por semestre.
+
+Un falso negativo (alguien que abandona sin ser visto) cuesta más que un falso positivo (una tutoría de más). A1 se decide con el AUC-ROC porque no depende de un umbral y permite comparar variantes del modelo; al lado se reportan el AUC-PR, que se concentra en la clase minoritaria~\cite{Saito2015}, la sensibilidad y el F1 con un umbral fijo de 0.5, y el índice de Brier.
+
+\subsection{Trabajos relacionados}
+
+Duro et~al.~\cite{Duro2026} encontraron, en 61 estudios, que en datos tabulares institucionales predominan la regresión logística y los árboles, y que la limitación más reportada es la generalización. Curbani et~al.~\cite{Curbani2026} usaron una generación posterior como prueba; Villagrán-Castañeda et~al.~\cite{Villagran2025} observaron una caída marcada de la exactitud al excluir las variables académicas. Guamán-Hidalgo y Enciso~\cite{Guaman2026} combinaron clasificación, SHAP y K-medias en un conjunto público~\cite{Realinho2022}, con el número de grupos elegido por el codo y sin evaluar la estabilidad. Tiukhova et~al.~\cite{Tiukhova2024} compararon jerarquías SHAP entre generaciones.
+
+% ============================================================
+\section{Datos}\label{sec:datos}
+
+\subsection{Fuente, población y desenlace}
+
+Los datos provienen de la Dirección de Control Escolar de la UAEMéx, con corte al 4 de septiembre de 2026: 189,911 registros y 37 variables~\cite{ControlEscolar2026}. Se excluyeron los registros de técnico superior universitario (472) y de un programa de movilidad estudiantil (1,420), con lo que quedaron 188,019 trayectorias de licenciatura. El desenlace es
+\begin{equation}
+y_i = \mathbb{1}\left[\neg E_i \wedge (B_i \vee S_i \geq 2)\right],
+\end{equation}
+donde $E_i$ indica egreso, titulación o avance de al menos 100\,\%; $B_i$, una baja sin reinscripción vigente; y $S_i$, los periodos ordinarios recientes sin inscripción. Las trayectorias activas se excluyen. Se usan las generaciones 2015--2020, las únicas con casi todas las trayectorias cerradas: 86,795 trayectorias de 85,486 personas, con 30.9\,\% de abandono (1 a 2.2).
+
+\subsection{Variables}
+
+A1 usa 12 variables ($n \times p = 86{,}795 \times 12$). Bloque académico: promedio general, indicadora de trayectoria sin calificaciones y evaluaciones reprobadas por semestre inscrito. Bloque socioeconómico: ingreso familiar declarado (1 a 7) e indicadora de ingreso sin información. Bloque demográfico: sexo, edad al ingreso, indicadora de edad imputada, residencia, lugar de nacimiento y municipio de residencia. El área del conocimiento (7 niveles) entra como control. A3 describe a quienes abandonan con seis variables registradas antes de agrupar: promedio, reprobación por semestre, semestres cursados, edad al ingreso, ingreso familiar y residencia.
+
+\subsection{Análisis exploratorio}
+
+La Fig.~\ref{fig:eda} resume la calidad de los datos. El faltante importante es el promedio (3.4\,\%): son quienes salieron antes de recibir una calificación, el 10.9\,\% de los abandonos y prácticamente ningún egreso. Es un faltante informativo: los árboles lo reciben sin imputar y en A3 define el perfil P0. La tasa de abandono es estable entre generaciones (29.8\,\% a 32.8\,\%) y va de 18.2\,\% a 48.3\,\% entre áreas.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{p2_eda.png}
+\caption{Análisis exploratorio de las 86,795 trayectorias de 2015--2020: faltantes por variable, abandono por generación (2020, reservada para la prueba, en dorado), promedio general según el desenlace y abandono por área.}
+\label{fig:eda}
+\end{figure*}
+
+\subsection{Partición y fuga de información}
+
+La partición tiene dos niveles (Tabla~\ref{tab:particion}). El primero es temporal: las generaciones 2015--2019 se usan para entrenar y validar, y la de 2020 se reserva y se evalúa una sola vez, como ocurriría al aplicar el modelo a una generación nueva. El segundo es por grupos: dentro de 2015--2019, cinco pliegues estratificados y agrupados por persona, de modo que nadie con dos trayectorias queda en entrenamiento y validación a la vez. Imputación, escalado y codificación están dentro de un \texttt{Pipeline} de scikit-learn~\cite{Pedregosa2011} y se ajustan solo con el pliegue de entrenamiento.
+
+\begin{table}[t]
+\centering
+\caption{Partición de los datos}
+\label{tab:particion}
+\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+Conjunto & Trayectorias & Personas & Abandono \\
+\midrule
+2015--2019 (entrenamiento) & 72,864 & 71,831 & 30.9\,\% \\
+2020 (prueba) & 13,931 & 13,720 & 31.5\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Se excluyeron las variables que intervienen en la etiqueta (créditos, avance, egreso y baja) y las medidas al momento de la salida~\cite{Kaufman2012}. La prueba es empírica: en la misma validación cruzada, los semestres cursados solos alcanzan un AUC de 0.903 y el número de interrupciones solo, 0.912, comparables al mejor modelo legítimo (0.908). Ambas se conocen hasta que la trayectoria termina. La base se recibió sin nombres ni matrículas y su tratamiento se ajustó a la legislación de protección de datos~\cite{LGPDPPSO2025}; el identificador solo se usa para agrupar la validación.
+
+% ============================================================
+\section{Método}\label{sec:metodo}
+
+\subsection{A3: perfiles de quienes abandonan}
+
+Solo se agrupan las trayectorias de abandono, porque agrupar a toda la población tiende a reproducir la separación entre abandono y egreso. Las 2,938 sin calificaciones forman, por regla, el perfil P0; las 23,924 restantes se agrupan con el esquema de seis variables, recortadas a sus percentiles 1 y 99 y estandarizadas. El área se excluye porque se contrasta después. Se comparan K-medias, mezclas gaussianas, k-medoides con distancia de Gower~\cite{Gower1971,KaufmanRousseeuw1990} y k-prototipos~\cite{Huang1998} ($\gamma = 0.5$), que combina la distancia euclidiana en las numéricas con un conteo de desacuerdos en la categórica. Para cada algoritmo, $k \in \{2, \dots, 7\}$ se elige por votación entre la silueta~\cite{Rousseeuw1987}, Davies-Bouldin~\cite{Davies1979} y Caliński-Harabasz~\cite{Calinski1974}. Una solución es admisible si su Jaccard mínimo bajo 25 remuestreos~\cite{Hennig2007} alcanza 0.75 y ningún grupo tiene menos del 5\,\% de los abandonos agrupados; gana la de mayor silueta, con el Jaccard medio como desempate. Un perfil con menos del 5\,\% del total de abandonos es secundario y no entra al contraste, que usa la ji cuadrada y la V de Cramér con la corrección de Bergsma~\cite{Bergsma2013}. Se descartó t-SNE como insumo, porque no transforma datos nuevos y sus distancias entre grupos no se interpretan.
+
+\subsection{A1: clasificadores y contribución de los bloques}
+
+Se comparan cuatro clasificadores de flexibilidad creciente, todos con pesos por clase: regresión logística L2, árbol de decisión CART~\cite{Breiman1984}, bosque aleatorio~\cite{Breiman2001} y potenciación por gradiente con histogramas~\cite{Friedman2001}. Los hiperparámetros se eligieron sin tocar 2020: rejilla de seis valores de $C$ para la logística y 20 configuraciones aleatorias para el gradiente, en validación estratificada; 20 configuraciones para el árbol y 10 para el bosque, en validación agrupada por persona. Gana el clasificador con mayor AUC de validación cruzada. La contribución de un bloque $b$ es la pérdida de AUC en 2020 al retirarlo, con el modelo reducido reajustado y con sus propios hiperparámetros:
+\begin{equation}
+\Delta\mathrm{AUC}_b = \mathrm{AUC}(\text{completo}) - \mathrm{AUC}(\text{sin } b).
+\end{equation}
+La incertidumbre se mide con 2,000 réplicas bootstrap pareadas (las mismas para todos los modelos); la prueba de DeLong~\cite{DeLong1988} se reporta solo como complemento.
+
+\subsection{Extensiones del curso}
+
+Se añaden cinco análisis que la tesis no incluía: (i) la regla de semáforo; (ii) curvas de aprendizaje y la curva de validación del número máximo de hojas del gradiente; (iii) una ablación del agrupamiento como insumo del clasificador: como los perfiles de A3 requieren conocer $y$, se agrupa a \emph{todos} los estudiantes con K-medias~\cite{Lloyd1982} sobre seis variables disponibles al predecir, dentro del \texttt{Pipeline}, y se compara cada clasificador con y sin la etapa en los mismos pliegues; (iv) un umbral elegido con predicciones fuera de pliegue para detectar el 80\,\% de los abandonos; y (v) el análisis de errores por perfil de A3, sexo y área, con igualdad de oportunidad~\cite{Hardt2016}, calibración por grupo y el índice de estabilidad poblacional (PSI)~\cite{Siddiqi2006}. La importancia de las variables se mide por permutación y con valores de Shapley~\cite{Lundberg2017} estimados por permutaciones~\cite{Strumbelj2014}.
+
+Todo se implementó en Python 3.13 con pandas 3.0.5, NumPy 2.5.3, SciPy 1.18.1 y scikit-learn 1.9.1, con semilla 2026. El notebook del proyecto reproduce con el mismo código los resultados de los notebooks de la tesis.
+
+% ============================================================
+\section{Resultados}\label{sec:resultados}
+
+\subsection{A3: cinco perfiles estables y uno por regla}
+
+K-medias y k-prototipos seleccionaron $k = 5$ con la misma silueta (0.234) y particiones casi idénticas (índice de Rand ajustado~\cite{Hubert1985} de 0.998). La mezcla gaussiana eligió $k = 6$, con menor silueta (0.153), y k-medoides $k = 2$, una solución inestable (Jaccard mínimo de 0.623). k-prototipos ganó el desempate (Jaccard medio de 0.984 frente a 0.983); su Jaccard mínimo fue de 0.979. La silueta de 0.234 indica una separación moderada y el Jaccard de 0.979, que la partición se reproduce casi igual al cambiar la muestra: los perfiles son agrupaciones estables de un continuo más que tipos separados. Los dos primeros componentes principales explican el 49.9\,\% de la varianza del esquema, suficiente para dibujar los grupos pero no para resumirlos.
+
+\begin{table}[t]
+\centering
+\caption{Perfiles de abandono, generaciones 2015--2020 (medianas, salvo el porcentaje y el promedio)}
+\label{tab:perfiles}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Perfil & Rasgo & \% & Promedio & Reprob. & Sem. & Avance \\
+\midrule
+P0 & Sin calificaciones & 10.9 & --- & 1.00 & 1 & 0.0 \\
+P1 & Salida tardía & 17.8 & 7.75 & 0.80 & 9 & 74.5 \\
+P2 & Bajo rendimiento & 22.4 & 7.16 & 2.25 & 3 & 12.2 \\
+P3 & Mayor edad (30.5 años) & 4.8 & 8.17 & 0.94 & 3 & 23.0 \\
+P4 & Buen rendimiento & 31.9 & 8.44 & 0.33 & 3 & 23.7 \\
+P5 & Ingreso alto (4.3 de 7) & 12.0 & 7.85 & 0.83 & 4 & 24.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:perfiles} describe los perfiles. P3 reúne el 4.8\,\% del total (1,297) y es secundario; el contraste usa 25,565 abandonos en cinco perfiles y siete áreas. La distribución de los perfiles se asoció con el área ($\chi^2 = 1{,}844.9$; 24 gl; $p < 0.001$; $V = 0.134$, y 0.133 con la corrección), de modo que la hipótesis se sostiene, aunque la asociación es débil. En Artes, Educación y Humanidades, el 57\,\% de quienes abandonan pertenece al perfil de buen rendimiento (P4); en Ingeniería y Tecnología y en Ciencias Agropecuarias predomina el bajo rendimiento (P2, 32\,\%); y en Arquitectura, Diseño y Urbanismo, la salida tardía (P1, 27\,\%) (Fig.~\ref{fig:perfiles}). La asociación se mantiene sin P0 ($V = 0.156$) y con K-medias ($V = 0.137$), pero depende en parte de la Licenciatura en Lenguas: sin ella, $V = 0.087$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{perfiles_area.pdf}
+\caption{Composición de los perfiles de abandono dentro de cada área. P3, secundario, no se muestra.}
+\label{fig:perfiles}
+\end{figure}
+
+\subsection{A1: lo académico concentra la información}
+
+La búsqueda eligió $C = 0.1$ para la logística; profundidad 15 y 50 casos por hoja para el árbol; 200 árboles, 10 casos por hoja y 30\,\% de variables y de casos para el bosque; y, para el gradiente, 400 iteraciones, tasa de aprendizaje 0.035, 63 hojas y 20 casos por hoja. La Tabla~\ref{tab:a1} resume los resultados. La potenciación por gradiente obtuvo los mejores valores en todas las métricas y fue la seleccionada. En 2020 superó en AUC al árbol por 0.006 [0.004, 0.009], al bosque por 0.008 [0.005, 0.010], a la logística por 0.061 [0.056, 0.066] y a la regla de semáforo por 0.119 [0.113, 0.126]. Con el umbral de 0.5 detectó 3,003 de los 4,383 abandonos y emitió 988 alertas sobre 9,548 egresos.
+
+\begin{table*}[t]
+\centering
+\caption{A1: desempeño del modelo completo y pérdida de AUC al retirar cada bloque. VC: validación cruzada agrupada 2015--2019 (media $\pm$ DE); resto: generación 2020 (umbral 0.5; la regla alerta con al menos una condición). AUC-PR sin información: 0.315.}
+\label{tab:a1}
+\footnotesize
+\begin{tabular}{lccccccccc}
+\toprule
+ & AUC & \multicolumn{6}{c}{Generación 2020} & \multicolumn{2}{c}{$\Delta$AUC al retirar} \\
+\cmidrule(lr){3-8}\cmidrule(l){9-10}
+Clasificador & VC & AUC [IC 95\,\%] & AUC-PR & Sensib. & Especif. & F1 & Brier & acad. & soc-dem. \\
+\midrule
+Regla de semáforo (sin ML) & 0.782 $\pm$ 0.001 & 0.761 [0.753, 0.769] & 0.575 & 0.655 & 0.849 & 0.660 & 0.187 & --- & --- \\
+Regresión logística L2 & 0.862 $\pm$ 0.002 & 0.819 [0.812, 0.827] & 0.744 & 0.589 & 0.882 & 0.639 & 0.148 & 0.154 & 0.003 \\
+Árbol CART & 0.898 $\pm$ 0.003 & 0.874 [0.868, 0.880] & 0.817 & 0.689 & 0.892 & 0.716 & 0.123 & 0.210 & $-$0.004 \\
+Bosque aleatorio & 0.900 $\pm$ 0.002 & 0.872 [0.866, 0.879] & 0.817 & 0.681 & 0.886 & 0.706 & 0.124 & 0.206 & $-$0.003 \\
+\textbf{Potenciación por gradiente} & \textbf{0.908 $\pm$ 0.002} & \textbf{0.880 [0.874, 0.886]} & \textbf{0.826} & \textbf{0.685} & \textbf{0.897} & \textbf{0.717} & \textbf{0.119} & 0.210 & $-$0.004 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+En los cuatro clasificadores, retirar el bloque académico redujo el AUC entre 0.154 y 0.210, mientras que retirar el socioeconómico y demográfico no produjo pérdida (entre $-0.004$ y 0.003). La diferencia entre ambas fue de 0.151 a 0.214 y ningún intervalo incluyó el cero (Fig.~\ref{fig:delta}); A1 cumple su criterio. El resultado vale para las variables que la base registra, donde lo socioeconómico se reduce casi al ingreso declarado; no indica que las condiciones socioeconómicas carezcan de importancia.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{p4_delta_auc.png}
+\caption{Pérdida de AUC en 2020 al retirar cada bloque, con IC 95\,\% de 2,000 réplicas pareadas.}
+\label{fig:delta}
+\end{figure}
+
+\subsection{Control del sobreajuste y paso a una generación nueva}
+
+En la curva de aprendizaje (Fig.~\ref{fig:curvas}), el AUC de validación del gradiente sube de 0.880 con el 10\,\% de los datos a 0.908 con todos, con una brecha final de 0.040; la logística casi no tiene brecha (0.002) y no mejora con más datos (0.860 a 0.862): su límite es de sesgo, no de varianza. El número máximo de hojas fija el orden de las interacciones que cada árbol puede representar: con 3 hojas la validación queda en 0.891; de 31 a 63 alcanza el máximo (0.908 y 0.907); con 255, el modelo memoriza (entrenamiento 0.986, validación 0.900).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{p4_curvas.png}
+\caption{Curvas de aprendizaje (AUC, bandas de $\pm$1 DE entre pliegues) y curva de validación del número máximo de hojas; la línea roja marca el valor elegido (63).}
+\label{fig:curvas}
+\end{figure*}
+
+El AUC de 2020 fue entre 0.024 y 0.043 menor que el de validación. Con predicciones fuera de pliegue, las generaciones 2015 a 2019 quedan entre 0.906 y 0.915 y 2020 por debajo de todas. La regla de semáforo, que no aprende de los datos, también baja (0.782 a 0.761), lo que es compatible con un efecto de generación más que con un sobreajuste. El mayor cambio de distribución fue el del ingreso familiar (PSI de 0.79; media de 2.08 a 1.34), que parece deberse a la forma de captura y apenas afecta, porque esa variable no aporta. El umbral que en validación detecta el 80\,\% de los abandonos (0.480) alcanza en 2020 un recall de 0.699 con precisión de 0.742: un umbral elegido en generaciones pasadas no se traslada intacto.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{p4_prueba_2020.png}
+\caption{Generación 2020: curvas ROC y precisión-exhaustividad de los cuatro clasificadores y la regla, calibración por deciles y matriz de confusión del gradiente.}
+\label{fig:prueba}
+\end{figure*}
+
+\subsection{Ablación del agrupamiento como insumo}
+
+Agrupar a todos los estudiantes con K-medias dio $k = 6$ (silueta 0.353; índice de Rand ajustado de 0.999 entre semillas). Con la etapa dentro del \texttt{Pipeline}, la logística ganó 0.005 de AUC en validación, en los cinco pliegues; el árbol perdió 0.009, el bosque 0.007 y el gradiente 0.002, sin mejora en ningún pliegue. Los perfiles le dan a un modelo lineal cortes y umbrales que no puede construir por sí mismo; los árboles ya parten el espacio de esa manera. La etapa no entra al modelo final.
+
+% ============================================================
+\section{Discusión}\label{sec:discusion}
+
+\subsection{Qué aprende el modelo y cómo lo representa}
+
+Al permutar el bloque académico, el AUC del gradiente cae 0.344; al permutar el área, 0.037; el demográfico, 0.009; y el socioeconómico, 0.0002. Los valores de Shapley asignan el 71.1\,\% de la importancia al bloque académico y coinciden con la permutación (Spearman de 0.930). La dependencia parcial (Fig.~\ref{fig:shap}) muestra una forma casi escalonada: la probabilidad media de abandono pasa de 0.99 con promedio de 6.9 a 0.49 con 8.2 y se estabiliza alrededor de 0.32 desde 8.7; con la reprobación, pasa de 0.35 con 0.5 evaluaciones por semestre a 0.75 con 1.5 y 0.98 con 2. El modelo lo representa como una suma de 400 árboles de hasta 63 hojas en escala de log-momios. El análisis A2 de la tesis, una regresión logística con interacciones por área, añade que esas asociaciones cambian de fuerza entre áreas ($G^2 = 518.5$; 30 gl), aunque solo tres diferencias alcanzan relevancia práctica.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{p5_explicabilidad.png}
+\caption{Valores de Shapley del gradiente en 2,000 trayectorias de 2020 y dependencia parcial del promedio general y de la reprobación por semestre.}
+\label{fig:shap}
+\end{figure*}
+
+El promedio es de las variables más importantes, pero no es una causa del abandono: resume toda la trayectoria, incluido el periodo en que la persona ya se estaba yendo, y existen factores no registrados que bajan el promedio y empujan la salida al mismo tiempo. Los valores de Shapley reparten la predicción de este modelo; no dicen qué pasaría si se interviniera.
+
+\subsection{Dónde falla: los perfiles explican los errores}
+
+La Tabla~\ref{tab:errores} cruza las dos partes del trabajo. El gradiente detecta a todo P0 y al 99.1\,\% de P2, pero solo al 52.4\,\% de P4, el perfil de buen rendimiento, que reúne el 46.9\,\% de los abandonos de 2020 y el 70.9\,\% de los que el modelo no detecta. También falla con la salida tardía (P1: 0.577; con 10 o más semestres cursados, 0.429) y con el abandono por inactividad (0.522, frente a 0.699 con baja registrada). Las variables registradas no contienen la razón por la que abandona alguien con buen promedio, y ninguna afinación de hiperparámetros lo resolverá.
+
+\begin{table}[t]
+\centering
+\caption{Sensibilidad del gradiente en 2020 por perfil de A3 (abandonos) y por grupo (umbral 0.5)}
+\label{tab:errores}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrr}
+\toprule
+Grupo & $n$ & Sensibilidad & FPR \\
+\midrule
+P0 Sin calificaciones & 407 & 1.000 & --- \\
+P1 Salida tardía & 636 & 0.577 & --- \\
+P2 Bajo rendimiento & 870 & 0.991 & --- \\
+P3 Mayor edad & 226 & 0.681 & --- \\
+P4 Buen rendimiento & 2,055 & 0.524 & --- \\
+P5 Ingreso alto & 189 & 0.725 & --- \\
+\midrule
+Mujeres & 8,164 & 0.617 & 0.085 \\
+Hombres & 5,767 & 0.746 & 0.136 \\
+\midrule
+Artes, Educ. y Humanidades & 1,330 & 0.843 & 0.485 \\
+Ciencias de la Salud & 1,683 & 0.576 & 0.030 \\
+Ingeniería y Tecnología & 1,432 & 0.788 & 0.125 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Equidad y uso responsable}
+
+La sensibilidad es de 0.617 en mujeres y de 0.746 en hombres, aunque la calibración es buena en ambos grupos (probabilidad media de 0.28 frente a 0.25 observada en mujeres, y de 0.42 frente a 0.40 en hombres): falla la igualdad de oportunidad, no la calibración. Una explicación compatible con A3, que falta comprobar, es que P4 tiene 36.8\,\% de hombres, frente a 52\,\% a 62\,\% en los demás perfiles. Por área, la tasa de falsas alertas va de 0.030 en Ciencias de la Salud a 0.485 en Artes, Educación y Humanidades. Usado tal cual, el modelo dejaría sin ver a más mujeres que hombres y cargaría de alertas a esa área. Cualquier uso requeriría reportar la sensibilidad por grupo o fijar umbrales por área, y la predicción solo debería abrir una conversación de tutoría.
+
+\subsection{Límites de validez}
+
+La etiqueta es una definición operativa. Las variables académicas son acumuladas y no semestrales: los modelos describen trayectorias concluidas y no sirven para la alerta temprana. Si el modelo se aplicara a la generación 2026 en su segundo semestre, recibiría promedios de dos semestres, distintos de los acumulados con que se entrenó, y su sensibilidad caería sin aviso; se detectaría vigilando el PSI de las entradas y comparando, al cierre de cada generación, la sensibilidad observada con la de validación. La asociación de A3 es débil y depende en parte de la Licenciatura en Lenguas, y los datos son de una sola institución.
+
+% ============================================================
+\section{Conclusiones y trabajo de tesis}\label{sec:conclusiones}
+
+El pipeline reproduce, con el mismo código, dos análisis de la tesis: las variables académicas registradas concentran la información que distingue el abandono del egreso (A1, con pérdidas de AUC de 0.154 a 0.210 y ninguna al retirar lo socio-demográfico), y quienes abandonan forman cinco perfiles estables y uno por regla cuya distribución difiere entre áreas, lo que sostiene la hipótesis (A3, $V = 0.134$). Agrega una conexión entre ambos: el perfil de buen rendimiento, casi un tercio de los abandonos y la mayoría en Artes, Educación y Humanidades, es también el 70.9\,\% de los errores del clasificador. Una tutoría centrada solo en el riesgo académico no llegaría a ese grupo. Los análisis de confiabilidad adelantan el objetivo de calibración, incertidumbre y equidad. Quedan pendientes el análisis de supervivencia~\cite{Cox1972,Ishwaran2008}, una base con variables por semestre para la alerta temprana y la aplicación a un conjunto externo~\cite{Realinho2022}.
+
+\section*{Disponibilidad de código y datos}
+
+El notebook ejecutado, el módulo \texttt{pipeline\_abandono.py}, las tablas y las figuras están en el repositorio de GitHub del proyecto, cuyo enlace se entrega junto con este informe. Los datos son institucionales y no se publican; \texttt{data/README.md} describe cómo solicitarlos.
+
+\section*{Declaración de uso de IA generativa}
+
+Herramienta: Claude (Anthropic), usado como asistente. Para qué se usó: para reunir en un notebook organizado por las cinco preguntas guía el código de los notebooks de la tesis, escribir el código de las extensiones del curso, y redactar y revisar este informe. Qué se pidió: que el notebook reprodujera con el mismo código los resultados de la tesis, agregar la línea base sin aprendizaje, las curvas de aprendizaje, la ablación del agrupamiento y el análisis de errores y de equidad, y redactar las secciones a partir de las salidas del notebook. Qué se verificó: el autor ejecutó el notebook completo con los datos de la tesis, comprobó que los hiperparámetros, las métricas, los perfiles y el contraste de la hipótesis coinciden con los de sus notebooks, comprobó que cada cifra del informe coincide con las salidas del notebook y revisó las referencias. El diseño de la investigación (definición del desenlace, variables excluidas por fuga, esquema de agrupamiento, hipótesis y criterios de decisión) proviene de la tesis; la responsabilidad del contenido es del autor.
+
+\bibliographystyle{IEEEtran}
+\bibliography{referencias}
+
+\end{document}
